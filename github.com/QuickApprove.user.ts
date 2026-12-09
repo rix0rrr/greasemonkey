@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         QuickApprove
 // @namespace    http://rix0r.nl/
-// @version      0.1.0
+// @version      0.2.0
 // @description  Quickly Approve GitHub Deployments
 // @author       Rico
 // @require      http://code.jquery.com/jquery-latest.js
@@ -79,17 +79,19 @@ async function runScan() {
 
 async function scan() {
   const pr = currentPullRequest();
-  if (!pr || (findDeploymentBoxes().length === 0 && findChecksSections().length === 0)) {
+  if (!pr || (findDeploymentBoxes().length === 0 && findChecksSections().length === 0 && findSidebarSections().length === 0)) {
     $(`.${OWN_CLASS}`).remove();
     return;
   }
 
   const pending: PendingDeployment[] = [];
-  for (const deployment of await waitingDeployments(pr.url)) {
+  for (const deployment of mergeDeployments(await waitingDeployments(pr.url), sidebarWaitingDeployments())) {
     if (!approvedRuns.has(deployment.runId) && await approvalForm(deployment.runUrl)) {
       pending.push(deployment);
     }
   }
+
+  findSidebarSections().forEach((section) => renderButtonsInSidebar(section, pending));
 
   // The DOM may have changed while we were fetching. Prefer GitHub's own
   // deployments box; the merge status panel doesn't have one, so add a
@@ -120,6 +122,56 @@ function findDeploymentBoxes(): HTMLElement[] {
  */
 function findChecksSections(): HTMLElement[] {
   return $('section[aria-label="Checks"]').get();
+}
+
+/**
+ * The "Deployments" section in the sidebar of the new PR overview page
+ */
+function findSidebarSections(): HTMLElement[] {
+  return $('section[aria-label="Deployments"][data-overview-sidebar-item]').not(`.${OWN_CLASS}`).get();
+}
+
+/**
+ * The sidebar items of deployments that are waiting, with the run they belong to
+ */
+function sidebarWaitingItems(section: HTMLElement) {
+  return $(section).find('li[data-component="ActionList.Item"]').not(`.${OWN_CLASS}`).get()
+    .map((item) => {
+      const description = $(item).find('[data-component="ActionList.Description"]').first().text();
+      if (!/\bwaiting\b/i.test(description)) {
+        return undefined;
+      }
+      const runUrl = normalizeRunUrl($(item).find('a[href*="/actions/runs/"]').first().attr('href') ?? '');
+      if (!runUrl) {
+        return undefined;
+      }
+      const environment = $(item).find('[data-component="ActionList.Item.Label"]').first().text().trim();
+      return { item, deployment: { ...runUrl, environments: environment ? [environment] : [] } };
+    })
+    .filter((x): x is { item: HTMLElement; deployment: PendingDeployment } => x !== undefined);
+}
+
+function sidebarWaitingDeployments(): PendingDeployment[] {
+  return ([] as PendingDeployment[]).concat(
+    ...findSidebarSections().map((section) => sidebarWaitingItems(section).map((x) => x.deployment)),
+  );
+}
+
+/**
+ * Combine deployments from different sources into one per run
+ */
+function mergeDeployments(...sources: PendingDeployment[][]): PendingDeployment[] {
+  const byRun = new Map<string, PendingDeployment>();
+  for (const d of ([] as PendingDeployment[]).concat(...sources)) {
+    const existing = byRun.get(d.runId);
+    if (!existing) {
+      byRun.set(d.runId, { ...d, environments: [...d.environments] });
+      continue;
+    }
+    d.environments.filter((env) => !existing.environments.includes(env))
+      .forEach((env) => existing.environments.push(env));
+  }
+  return Array.from(byRun.values());
 }
 
 /**
@@ -253,6 +305,46 @@ function renderButtonsInBox(box: HTMLElement, pending: PendingDeployment[]) {
     const meta = $(box).find('.status-meta').first();
     (meta.length > 0 ? meta : $(box).find('.status-heading').first()).after(row);
   }
+}
+
+/**
+ * Put an approve button, right aligned, below each waiting deployment in the sidebar
+ */
+function renderButtonsInSidebar(section: HTMLElement, pending: PendingDeployment[]) {
+  const waiting = sidebarWaitingItems(section);
+  const rendered = new Set<Element>();
+
+  for (const { item, deployment } of waiting) {
+    const existing = $(item).next(`li.${OWN_CLASS}`);
+    const p = pending.find((x) => x.runId === deployment.runId);
+    const forItem = p ? [{ ...p, environments: deployment.environments }] : [];
+    existing.each((_, el) => { rendered.add(el); });
+    if (!needsRender(existing, forItem)) {
+      continue;
+    }
+    if (forItem.length === 0) {
+      existing.remove();
+      continue;
+    }
+
+    const li = $('<li>')
+      .addClass(`${OWN_CLASS} px-2 pb-2`)
+      .attr('data-signature', signature(forItem))
+      .append(buttonRow(forItem).removeClass(`${OWN_CLASS} mt-2`));
+    if (existing.length > 0) {
+      existing.replaceWith(li);
+    } else {
+      $(item).after(li);
+    }
+    rendered.add(li[0]);
+  }
+
+  // Remove buttons of items that are no longer waiting
+  $(section).find(`li.${OWN_CLASS}`).each((_, el) => {
+    if (!rendered.has(el) && $(el).find('button[data-busy], button[data-done]').length === 0) {
+      $(el).remove();
+    }
+  });
 }
 
 /**
