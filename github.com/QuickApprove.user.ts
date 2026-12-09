@@ -308,14 +308,14 @@ function renderButtonsInBox(box: HTMLElement, pending: PendingDeployment[]) {
 }
 
 /**
- * Put an approve button, right aligned, below each waiting deployment in the sidebar
+ * Put a short approve button at the end of each waiting deployment's row in the sidebar
  */
 function renderButtonsInSidebar(section: HTMLElement, pending: PendingDeployment[]) {
   const waiting = sidebarWaitingItems(section);
   const rendered = new Set<Element>();
 
   for (const { item, deployment } of waiting) {
-    const existing = $(item).next(`li.${OWN_CLASS}`);
+    const existing = $(item).children(`.${OWN_CLASS}`);
     const p = pending.find((x) => x.runId === deployment.runId);
     const forItem = p ? [{ ...p, environments: deployment.environments }] : [];
     existing.each((_, el) => { rendered.add(el); });
@@ -327,20 +327,24 @@ function renderButtonsInSidebar(section: HTMLElement, pending: PendingDeployment
       continue;
     }
 
-    const li = $('<li>')
-      .addClass(`${OWN_CLASS} px-2 pb-2`)
+    // Same row as the item: the item's link takes the remaining space
+    $(item).css({ display: 'flex', alignItems: 'center' });
+    $(item).children('a').first().css({ flex: '1 1 auto', minWidth: '0' });
+
+    const trailing = $('<span>')
+      .addClass(`${OWN_CLASS} flex-shrink-0 pr-2`)
       .attr('data-signature', signature(forItem))
-      .append(buttonRow(forItem).removeClass(`${OWN_CLASS} mt-2`));
+      .append(approveButton(forItem[0], { short: true }));
     if (existing.length > 0) {
-      existing.replaceWith(li);
+      existing.replaceWith(trailing);
     } else {
-      $(item).after(li);
+      $(item).append(trailing);
     }
-    rendered.add(li[0]);
+    rendered.add(trailing[0]);
   }
 
   // Remove buttons of items that are no longer waiting
-  $(section).find(`li.${OWN_CLASS}`).each((_, el) => {
+  $(section).find(`.${OWN_CLASS}`).each((_, el) => {
     if (!rendered.has(el) && $(el).find('button[data-busy], button[data-done]').length === 0) {
       $(el).remove();
     }
@@ -422,7 +426,7 @@ function buttonRow(pending: PendingDeployment[]) {
   return row;
 }
 
-function approveButton(p: PendingDeployment) {
+function approveButton(p: PendingDeployment, options: { short?: boolean } = {}) {
   const label = $('<span>').append('Approve ');
   if (p.environments.length > 0) {
     p.environments.forEach((env, i) => label.append(i > 0 ? ', ' : '', $('<code>').text(env)));
@@ -435,7 +439,8 @@ function approveButton(p: PendingDeployment) {
   return $('<button>')
     .attr('type', 'button')
     .addClass('btn btn-sm')
-    .append(status, label)
+    .attr(options.short ? { title: label.text(), 'aria-label': label.text() } : {})
+    .append(status, options.short ? $('<span>').text('Approve') : label)
     .on('click', async (ev) => {
       const btn = $(ev.currentTarget);
       btn.attr({ disabled: 'true', 'data-busy': 'true' });
